@@ -751,9 +751,9 @@ function drawActualUsageChart(slots) {
   });
 
   series.forEach(([k, label, colour], i) => {
-    const ly = T + 6 + i * 20;
-    el("line", { x1: W - 70 + 45, x2: W - 70 + 65, y1: ly, y2: ly, stroke: colour, "stroke-width": 3 });
-    el("text", { x: W - 70 + 72, y: ly + 4 }, label);
+    const ly = T + 25 + i * 18;
+    el("line", { x1: L + 5, x2: L + 25, y1: ly, y2: ly, stroke: colour, "stroke-width": 3 });
+    el("text", { x: L + 32, y: ly + 4, "font-size": "12", "font-weight": "500" }, label);
   });
 }
 
