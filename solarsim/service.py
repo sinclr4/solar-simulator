@@ -701,13 +701,24 @@ def actual_usage(store: Store) -> dict:
         local = slots.tz_convert(LOCAL_TZ)
         is_night = (local.hour * 60 + local.minute >= 23 * 60 + 30) | (local.hour * 60 + local.minute < 5 * 60 + 30)
         
-        bmw_load = bmw_slot_kwh.where(bmw_covered, 0.0)
+        # Check if each slot actually has BMW data recorded (not just covered_from date)
+        has_bmw_data = bmw_slot_kwh > 0
+        
+        # On days with BMW sync: use BMW recorded + (Octopus EV - BMW recorded) = Porsche
+        # On days without BMW sync: split Octopus EV by time-of-day (night = BMW, day = Porsche)
+        bmw_load = pd.Series(0.0, index=slots)
         porsche_load = pd.Series(0.0, index=slots)
         
-        # On days without BMW sync, split Octopus EV reading: night = BMW, day = Porsche
-        no_bmw_mask = ~bmw_covered
-        porsche_load = ev_usage.where(no_bmw_mask & ~is_night, 0.0)
-        bmw_load = bmw_load.where(bmw_covered, ev_usage.where(no_bmw_mask & is_night, 0.0))
+        # For days WITH BMW sync: use recorded BMW, and split remaining EV as Porsche
+        bmw_covered_mask = bmw_covered
+        bmw_load = bmw_load.where(~bmw_covered_mask, bmw_slot_kwh)  # BMW recorded on covered days
+        # Remaining EV (Octopus EV - BMW recorded) goes to Porsche
+        porsche_load = porsche_load.where(~bmw_covered_mask, (ev_usage - bmw_slot_kwh).clip(lower=0.0))
+        
+        # For days WITHOUT BMW sync: split Octopus EV by time-of-day
+        no_bmw_mask = ~bmw_covered_mask
+        bmw_load = bmw_load.where(bmw_covered_mask, ev_usage.where(no_bmw_mask & is_night, 0.0))
+        porsche_load = porsche_load.where(bmw_covered_mask, ev_usage.where(no_bmw_mask & ~is_night, 0.0))
         
         # House load = total - BMW - Porsche
         house_load = usage - bmw_load - porsche_load
