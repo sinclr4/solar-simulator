@@ -658,7 +658,7 @@ def forecast(store: Store, body: dict) -> dict:
 
 
 def actual_usage(store: Store) -> dict:
-    """The last HISTORY_DAYS days: actual usage without solar, split by EV charging."""
+    """The last HISTORY_DAYS days: actual usage without solar, split by EV charging (BMW, Porsche, house)."""
     refresh_recent(store)
     today = pd.Timestamp.now(tz=LOCAL_TZ).date()
     days = [today + timedelta(days=i) for i in range(1 - HISTORY_DAYS, 1)]
@@ -678,16 +678,25 @@ def actual_usage(store: Store) -> dict:
     bmw_covered = pd.Series([bool(covered_from) and dt >= covered_from for dt in slot_dates], index=slots)
     bmw_slot_kwh = pd.Series([bmw_kwh.get(t, 0.0) for t in slots], index=slots)
     
-    # The larger of the two is the car's load, because Octopus also sees any other EV
-    ev_load = pd.concat([ev_usage, bmw_slot_kwh.where(bmw_covered, 0.0)], axis=1).max(axis=1)
-    
-    # Separate house load from EV load
-    house_load = usage - ev_load
-    house_load = house_load.clip(lower=0)  # Ensure non-negative (EV load can exceed total in rare cases)
-    
+    # On days with BMW data: use BMW recorded charging
+    # On days without BMW: Octopus EV reading is split as BMW (23:30-05:30) + Porsche (rest)
+    # This matches the forecast sankey logic
     local = slots.tz_convert(LOCAL_TZ)
+    is_night = (local.hour * 60 + local.minute >= 23 * 60 + 30) | (local.hour * 60 + local.minute < 5 * 60 + 30)
     
-    # Build daily summaries
+    bmw_load = bmw_slot_kwh.where(bmw_covered, 0.0)
+    porsche_load = pd.Series(0.0, index=slots)
+    
+    # On days without BMW sync, split Octopus EV reading: night = BMW, day = Porsche
+    no_bmw_mask = ~bmw_covered
+    porsche_load = ev_usage.where(no_bmw_mask & ~is_night, 0.0)
+    bmw_load = bmw_load.where(bmw_covered, ev_usage.where(no_bmw_mask & is_night, 0.0))
+    
+    # House load = total - BMW - Porsche
+    house_load = usage - bmw_load - porsche_load
+    house_load = house_load.clip(lower=0)
+    
+    # Build daily summaries with BMW/Porsche/House breakdown
     daily_data = []
     for d in days:
         d_start = pd.Timestamp(d).tz_localize(LOCAL_TZ)
@@ -695,7 +704,8 @@ def actual_usage(store: Store) -> dict:
         d_mask = (local >= d_start) & (local < d_end)
         
         total = usage[d_mask].sum()
-        ev = ev_load[d_mask].sum()
+        bmw = bmw_load[d_mask].sum()
+        porsche = porsche_load[d_mask].sum()
         house = house_load[d_mask].sum()
         
         # Find the source (actual, partial, or estimated)
@@ -711,8 +721,20 @@ def actual_usage(store: Store) -> dict:
             "usage": src,
             "total_kwh": round(total, 2),
             "house_kwh": round(house, 2),
-            "ev_kwh": round(ev, 2),
+            "bmw_kwh": round(bmw, 2),
+            "porsche_kwh": round(porsche, 2),
             "has_bmw": bmw_days[days.index(d)],
+            # For sankey cost calculations (all from grid in actual usage):
+            "import": round(total, 2),
+            "grid_charge": 0.0,
+            "bmw_grid_house": round(bmw, 2),
+            "oev_grid_house": round(porsche, 2),
+            "cost_bmw": 0.0,  # Will be calculated frontend using tariff
+            "cost_oev": 0.0,
+            "cost_load": 0.0,
+            "cost_before": 0.0,  # Will be calculated frontend
+            "cost_after": 0.0,
+            "income_export": 0.0,
         })
     
     # Build 3-day data with half-hourly slots for the last 3 days
@@ -720,19 +742,20 @@ def actual_usage(store: Store) -> dict:
     last_three_start = pd.Timestamp(days[-3]).tz_localize(LOCAL_TZ) if len(days) >= 3 else pd.Timestamp(days[0]).tz_localize(LOCAL_TZ)
     mask_last_three = local >= last_three_start
     
-    for lt, hm_total, hm_house, hm_ev, op in zip(
+    for lt, hm_total, hm_house, hm_bmw, hm_porsche in zip(
         local[mask_last_three],
         usage[mask_last_three],
         house_load[mask_last_three],
-        ev_load[mask_last_three],
-        (local[mask_last_three].hour * 60 + local[mask_last_three].minute >= 23 * 60 + 30) | (local[mask_last_three].hour * 60 + local[mask_last_three].minute < 5 * 60 + 30)
+        bmw_load[mask_last_three],
+        porsche_load[mask_last_three],
     ):
         three_day_data.append({
             "t": lt.strftime("%Y-%m-%d %H:%M"),
-            "offpeak": bool(op),
+            "offpeak": bool((lt.hour * 60 + lt.minute >= 23 * 60 + 30) | (lt.hour * 60 + lt.minute < 5 * 60 + 30)),
             "total": round(float(hm_total), 3),
             "house": round(float(hm_house), 3),
-            "ev": round(float(hm_ev), 3),
+            "bmw": round(float(hm_bmw), 3),
+            "porsche": round(float(hm_porsche), 3),
         })
     
     return {
