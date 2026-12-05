@@ -650,7 +650,8 @@ function renderActualUsageTable() {
   const rows = [
     ["Total usage", d => kwh1(d.total_kwh)],
     ["  of which: House", d => kwh1(d.house_kwh)],
-    ["  of which: EV charging", d => kwh1(d.ev_kwh)],
+    ["  of which: BMW", d => kwh1(d.bmw_kwh)],
+    ["  of which: Porsche", d => kwh1(d.porsche_kwh)],
   ];
   const t = document.getElementById("usageTable"); t.replaceChildren();
   const hr = t.insertRow(); hr.append(cell("th", "Actual usage"));
@@ -660,7 +661,7 @@ function renderActualUsageTable() {
     const tr = t.insertRow(); tr.append(cell("td", label));
     lastActualUsage.days.forEach(d => tr.append(cell("td", fn(d))));
     const sum = k => lastActualUsage.days.reduce((a, d) => a + d[k], 0);
-    const totals = { total_kwh: sum("total_kwh"), house_kwh: sum("house_kwh"), ev_kwh: sum("ev_kwh") };
+    const totals = { total_kwh: sum("total_kwh"), house_kwh: sum("house_kwh"), bmw_kwh: sum("bmw_kwh"), porsche_kwh: sum("porsche_kwh") };
     tr.append(cell("td", fn(totals)));
   }
 }
@@ -776,7 +777,7 @@ function drawActualUsageSankey() {
   const selectedVal = sel.value;
   
   // Determine which data to show
-  let house_kwh = 0, ev_kwh = 0, total_kwh = 0, label = "";
+  let d;
   
   if (selectedVal === "7d" || selectedVal === "30d") {
     // Period aggregate
@@ -784,24 +785,31 @@ function drawActualUsageSankey() {
       ? lastActualUsage.history.slice(-7) 
       : lastActualUsage.history;
     
-    total_kwh = daysToUse.reduce((a, d) => a + d.total_kwh, 0);
-    house_kwh = daysToUse.reduce((a, d) => a + d.house_kwh, 0);
-    ev_kwh = daysToUse.reduce((a, d) => a + d.ev_kwh, 0);
-    label = selectedVal === "7d" ? "Last 7 days" : "Last 30 days";
+    const label = selectedVal === "7d" ? "Last 7 days" : "Last 30 days";
+    d = {
+      import: daysToUse.reduce((a, day) => a + day.total_kwh, 0),
+      load: daysToUse.reduce((a, day) => a + day.house_kwh, 0),
+      bmw_grid_house: daysToUse.reduce((a, day) => a + day.bmw_kwh, 0),
+      oev_grid_house: daysToUse.reduce((a, day) => a + day.porsche_kwh, 0),
+      label: label
+    };
   } else {
     // Single day
-    const dayData = lastActualUsage.history.find(d => d.date === selectedVal);
+    const dayData = lastActualUsage.history.find(day => day.date === selectedVal);
     if (!dayData) return;
-    total_kwh = dayData.total_kwh;
-    house_kwh = dayData.house_kwh;
-    ev_kwh = dayData.ev_kwh;
-    label = `${dayData.label} (${dayData.date.slice(5)})`;
+    d = {
+      import: dayData.total_kwh,
+      load: dayData.house_kwh,
+      bmw_grid_house: dayData.bmw_kwh,
+      oev_grid_house: dayData.porsche_kwh,
+      label: `${dayData.label} (${dayData.date.slice(5)})`
+    };
   }
   
   // Update total display
-  document.getElementById("usageTotal").textContent = `(${label})`;
+  document.getElementById("usageTotal").textContent = `(${d.label})`;
   
-  if (total_kwh < 0.005) return;
+  if (d.import < 0.005) return;
   
   const svg = document.getElementById("usageSankey"), NS = "http://www.w3.org/2000/svg";
   svg.replaceChildren();
@@ -809,30 +817,33 @@ function drawActualUsageSankey() {
   
   const left = [{ id: "grid", name: "Grid", icon: "⚡", colour: "#5b8cff" }];
   const right = [
-    { id: "house", name: "House", icon: "🏠", colour: "#a56bf0" },
-    { id: "ev", name: "EV charging", icon: "🚗", colour: "#12b5cb" }
+    { id: "charge", name: "House", icon: "🏠", colour: "#a56bf0" },
+    { id: "bmw", name: "BMW", icon: "", logo: "bmw", hideName: true, colour: "#1c69d4" },
+    { id: "oev", name: "Porsche", icon: "", logo: "porsche", hideName: true, colour: "#c8102e" }
   ];
-  
-  const W = 760, H = 460, T = 20, BW = 140, GAP = 12, PH = H - T - 60;
-  const scale = Math.min((PH - GAP * 1) / 2, (PH - GAP * 1) / 2);
-  
-  const place = (side, x) => { let y = T; side.forEach(n => { n.x = x; n.y = n.cur = y; n.h = Math.max(n.size * scale, 15); y += n.h + GAP; }); };
-  left[0].size = total_kwh;
-  right[0].size = house_kwh;
-  right[1].size = ev_kwh;
-  
-  place(left, 0); place(right, W - BW);
-  const byId = side => Object.fromEntries(side.map(n => [n.id, n]));
-  const li = byId(left), ri = byId(right);
   
   const links = [
-    { s: "grid", t: "house", val: house_kwh },
-    { s: "grid", t: "ev", val: ev_kwh }
-  ];
-  links.forEach(l => { l.h = l.val * scale; });
-  [...links].sort((a, b) => right.indexOf(ri[a.t]) - right.indexOf(ri[b.t])).forEach(l => { l.y1 = li[l.s].cur; li[l.s].cur += l.h; });
-  [...links].sort((a, b) => left.indexOf(li[a.s]) - left.indexOf(li[b.s])).forEach(l => { l.y2 = ri[l.t].cur; ri[l.t].cur += l.h; });
+    ["grid", "charge", d.load],
+    ["grid", "bmw", d.bmw_grid_house],
+    ["grid", "oev", d.oev_grid_house]
+  ].filter(l => l[2] > 0.005).map(([s, t, val]) => ({ s, t, val }));
   
+  const sized = (side, key) => side.map(n => ({ ...n, size: links.filter(l => l[key] === n.id).reduce((a, l) => a + l.val, 0) }))
+    .filter(n => n.size > 0.005);
+  const L = sized(left, "s"), R = sized(right, "t");
+  if (!L.length || !R.length) return;
+
+  const W = 760, H = 460, T = 20, BW = 140, GAP = 12, PH = H - T - 60;
+  const total = side => side.reduce((a, n) => a + n.size, 0);
+  const scale = Math.min((PH - GAP * (L.length - 1)) / total(L), (PH - GAP * (R.length - 1)) / total(R));
+  const place = (side, x) => { let y = T; side.forEach(n => { n.x = x; n.y = n.cur = y; n.h = n.size * scale; y += n.h + GAP; }); };
+  place(L, 0); place(R, W - BW);
+  const byId = side => Object.fromEntries(side.map(n => [n.id, n]));
+  const li = byId(L), ri = byId(R);
+  links.forEach(l => { l.h = l.val * scale; });
+  [...links].sort((a, b) => R.indexOf(ri[a.t]) - R.indexOf(ri[b.t])).forEach(l => { l.y1 = li[l.s].cur; li[l.s].cur += l.h; });
+  [...links].sort((a, b) => L.indexOf(li[a.s]) - L.indexOf(li[b.s])).forEach(l => { l.y2 = ri[l.t].cur; ri[l.t].cur += l.h; });
+
   const defs = el("defs", {});
   links.forEach((l, i) => {
     const g = el("linearGradient", { id: `ausg${i}` }, "", defs);
@@ -844,27 +855,23 @@ function drawActualUsageSankey() {
       fill: `url(#ausg${i})`, "fill-opacity": 0.65 });
     el("title", {}, `${li[l.s].name} → ${ri[l.t].name}: ${l.val.toFixed(2)} kWh`, path);
   });
+
+  const txt = (x, y, s, size, weight = 400) => el("text", { x, y, style: `font-size:${size}px;font-weight:${weight};fill:#1d2433` }, s);
+  const logos = {
+    bmw(cx, cy, s) { el("image", { href: "/static/bmw.png", x: cx - s / 2, y: cy - s / 2, width: s, height: s }); },
+    porsche(cx, cy, s) { el("image", { href: "/static/porsche.png", x: cx - s / 2, y: cy - s / 2, width: s, height: s }); }
+  };
   
-  // Draw boxes for source and destinations
-  const boxWidth = 60, boxHeight = 20, cornerRadius = 3;
-  left.forEach(n => {
-    el("rect", { x: BW / 2 - boxWidth / 2, y: n.y + n.h / 2 - boxHeight / 2, width: boxWidth, height: boxHeight, rx: cornerRadius, fill: n.colour, "fill-opacity": 0.1, stroke: n.colour, "stroke-width": 1.5 });
+  L.forEach(n => { txt(BW / 2, n.y + n.h / 2 + 5, n.icon + " " + n.name, 13, 600); });
+  R.forEach(n => {
+    if (n.logo && logos[n.logo]) {
+      logos[n.logo](W - BW / 2, n.y + n.h / 2, 20);
+    } else {
+      txt(W - BW / 2, n.y + n.h / 2 + 5, n.icon + " " + n.name, 13, 600);
+    }
   });
-  right.forEach(n => {
-    el("rect", { x: W - BW / 2 - boxWidth / 2, y: n.y + n.h / 2 - boxHeight / 2, width: boxWidth, height: boxHeight, rx: cornerRadius, fill: n.colour, "fill-opacity": 0.1, stroke: n.colour, "stroke-width": 1.5 });
-  });
-  
-  const txt = (x, y, s, size, weight = 400, anchor = "middle") => el("text", { x, y, "text-anchor": anchor, style: `font-size:${size}px;font-weight:${weight};fill:#1d2433` }, s);
-  left.forEach(n => { txt(BW / 2, n.y + n.h / 2 + 4, n.icon + " " + n.name, 12, 600); });
-  right.forEach(n => { txt(W - BW / 2, n.y + n.h / 2 + 4, n.icon + " " + n.name, 12, 600); });
-  
-  // Add amount labels on the right side of each flow
-  links.forEach(l => {
-    const y = l.y2 + l.h / 2;
-    txt(W - BW + 20, y, `${l.val.toFixed(1)} kWh`, 11, 500, "start");
-  });
-  
-  txt(W / 2, H - 15, `Total: ${kwh1(total_kwh)}`, 12, 600);
+
+  txt(W / 2, H - 15, `Total: ${kwh1(d.import)}`, 12, 600);
 }
 
 function pickBestForecast() {
