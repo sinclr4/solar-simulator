@@ -185,6 +185,7 @@
       <div style="overflow-x:auto;margin-top:.75rem"><table id="usageTable"></table></div>
       <h3 style="margin-top:1.25rem">Energy flow <span id="usageTotal" class="muted" style="font-weight:normal"></span></h3>
       <div class="row"><div><label for="usageDay">Day or period</label><select id="usageDay"></select></div></div>
+      <div id="usageLoads" style="display:flex;flex-wrap:wrap;gap:.75rem;margin:.75rem 0"></div>
       <svg id="usageSankey" viewBox="0 0 760 460" width="100%" role="img" aria-label="Energy flow for actual usage" style="display:block;margin:.75rem auto 0;max-width:760px"></svg>
       <h3 style="margin-top:1.25rem">Detailed usage</h3>
       <svg id="usageChart" viewBox="0 0 900 340" width="100%" role="img" aria-label="Three-day actual usage chart" style="margin-top:.75rem"></svg>
@@ -810,6 +811,21 @@ function drawActualUsageSankey() {
   
   // Update total display
   document.getElementById("usageTotal").textContent = `(${d.label})`;
+  
+  // Update loads summary boxes
+  const loadsBox = document.getElementById("usageLoads");
+  loadsBox.replaceChildren(...[
+    ["House", kwh1(d.load), ""],
+    ["BMW", kwh1(d.bmw_grid_house), ""],
+    ["Porsche", kwh1(d.oev_grid_house), ""],
+  ].map(([label, value, colour]) => {
+    const box = document.createElement("div"), lab = document.createElement("div"), val = document.createElement("div");
+    box.style.cssText = "flex:0 0 auto;padding:.5rem;border:1px solid #d0d0d0;border-radius:.5rem;min-width:120px";
+    lab.style.cssText = "font-size:.875rem;color:#666;font-weight:500";
+    val.style.cssText = `font-size:1.25rem;font-weight:600;margin-top:.25rem${colour ? `;color:${colour}` : ""}`;
+    lab.textContent = label; val.textContent = value;
+    box.append(lab, val); return box;
+  }));
   
   if (d.import < 0.005) return;
   
