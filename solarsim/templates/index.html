@@ -851,7 +851,7 @@ function drawActualUsageSankey() {
   const L = sized(left, "s"), R = sized(right, "t");
   if (!L.length || !R.length) return;
 
-  const W = 760, H = 460, T = 20, BW = 140, GAP = 12, PH = H - T - 60;
+  const W = 760, H = 460, T = 6, BW = 150, GAP = 8, PH = H - 2 * T;
   const total = side => side.reduce((a, n) => a + n.size, 0);
   const scale = Math.min((PH - GAP * (L.length - 1)) / total(L), (PH - GAP * (R.length - 1)) / total(R));
   const place = (side, x) => { let y = T; side.forEach(n => { n.x = x; n.y = n.cur = y; n.h = n.size * scale; y += n.h + GAP; }); };
@@ -870,26 +870,58 @@ function drawActualUsageSankey() {
     const x1 = BW, x2 = W - BW, xm = (x1 + x2) / 2;
     const path = el("path", {
       d: `M${x1},${l.y1} C${xm},${l.y1} ${xm},${l.y2} ${x2},${l.y2} L${x2},${l.y2 + l.h} C${xm},${l.y2 + l.h} ${xm},${l.y1 + l.h} ${x1},${l.y1 + l.h} Z`,
-      fill: `url(#ausg${i})`, "fill-opacity": 0.65 });
+      fill: `url(#ausg${i})`, "fill-opacity": 0.6 });
     el("title", {}, `${li[l.s].name} → ${ri[l.t].name}: ${l.val.toFixed(2)} kWh`, path);
   });
 
   const txt = (x, y, s, size, weight = 400) => el("text", { x, y, style: `font-size:${size}px;font-weight:${weight};fill:#1d2433` }, s);
   const logos = {
-    bmw(cx, cy, s) { el("image", { href: "/static/bmw.png", x: cx - s / 2, y: cy - s / 2, width: s, height: s }); },
-    porsche(cx, cy, s) { el("image", { href: "/static/porsche.png", x: cx - s / 2, y: cy - s / 2, width: s, height: s }); }
+    bmw(cx, cy, s) {
+      el("image", { href: "/static/bmw.png", x: cx - s / 2, y: cy - s / 2, width: s, height: s });
+    },
+    porsche(cx, cy, s) {
+      const w = s * 273 / 361;
+      const box = el("svg", { x: cx - w / 2, y: cy - s / 2, width: w, height: s, viewBox: "372 6 273 361" });
+      el("image", { href: "/static/porsche.png", width: 1024, height: 393 }, "", box);
+    },
   };
   
-  L.forEach(n => { txt(BW / 2, n.y + n.h / 2 + 5, n.icon + " " + n.name, 13, 600); });
-  R.forEach(n => {
-    if (n.logo && logos[n.logo]) {
-      logos[n.logo](W - BW / 2, n.y + n.h / 2, 20);
-    } else {
-      txt(W - BW / 2, n.y + n.h / 2 + 5, n.icon + " " + n.name, 13, 600);
+  const mark = (n, cx, cy, s) => n.logo ? logos[n.logo](cx, cy, s) : el("text", { x: cx, y: cy + s * 0.35, "text-anchor": "middle", style: `font-size:${s}px` }, n.icon);
+  const block = (n, sideTotal) => {
+    const pct = (100 * n.size / sideTotal).toFixed(1) + "%", value = n.size.toFixed(2);
+    const label = n.hideName ? "" : `${n.icon} ${n.name.toUpperCase()}`.trim();
+    el("rect", { x: n.x, y: n.y, width: BW, height: Math.max(n.h, 1), rx: 14, fill: n.colour });
+    if (n.h >= 110) {
+      if (label) {
+        const pw = n.name.length * 9 + 22 + [...n.icon].length * 17;
+        el("rect", { x: n.x + 10, y: n.y + 10, width: pw, height: 24, rx: 8, fill: "#fff", "fill-opacity": 0.65 });
+        txt(n.x + 18, n.y + 27, label, 13, 600);
+      }
+      txt(n.x + 12, n.y + (n.hideName ? 78 : 66), value, 28, 700);
+      txt(n.hideName ? n.x + 18 + value.length * 16 : n.x + 12, n.y + (n.hideName ? 78 : 86), "kWh", 13);
+      txt(n.x + 12, n.y + n.h - 12, pct, 15);
+      if (n.hideName) mark(n, n.x + 30, n.y + 28, 36);
+      else if (n.logo) mark(n, n.x + BW - 28, n.y + 64, 40);
+      else mark(n, n.x + BW - 20, n.y + 84, 26);
+    } else if (n.h >= 56) {
+      if (label) {
+        const pw = n.name.length * 9 + 22 + [...n.icon].length * 17;
+        el("rect", { x: n.x + 10, y: n.y + 8, width: pw, height: 24, rx: 8, fill: "#fff", "fill-opacity": 0.65 });
+        txt(n.x + 18, n.y + 25, label, 13, 600);
+      }
+      const line = `${value} kWh \u00b7 ${pct}`;
+      txt(n.x + 12, n.y + n.h - 10, line, line.length > 16 ? 12 : 14, 600);
+      if (n.logo) mark(n, n.hideName ? n.x + 24 : n.x + BW - 24, n.y + 20, 28);
+    } else if (n.h >= 20) {
+      const ls = n.logo ? Math.min(n.h - 2, 18) : 0, off = n.logo ? ls + 6 : 0;
+      if (n.logo) mark(n, n.x + 12 + ls / 2, n.y + n.h / 2, ls);
+      const room = Math.floor((BW - 20 - off) / 6.8), base = `${label} ${value}`.trim();
+      const options = [`${base} kWh`, base].filter(Boolean);
+      txt(n.x + 12 + off, n.y + n.h / 2 + 4, options.find(o => o.length <= room) || base, 12, 600);
     }
-  });
-
-  txt(W / 2, H - 15, `Total: ${kwh1(d.import)}`, 12, 600);
+  };
+  L.forEach(n => block(n, total(L)));
+  R.forEach(n => block(n, total(R)));
 }
 
 function pickBestForecast() {
