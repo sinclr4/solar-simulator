@@ -708,7 +708,7 @@ function drawActualUsageChart(slots) {
   const data = slots, n = data.length;
   const W = 900, H = 340, L = 45, R = 10, T = 30, B = 30, PW = W - L - R, PH = H - T - B;
   const x = i => L + (i + 0.5) / n * PW;
-  const kwMax = Math.max(0.5, ...data.map(d => Math.max(d.total, d.house, d.ev))) * 1.08;
+  const kwMax = Math.max(0.5, ...data.map(d => Math.max(d.total, d.house, d.bmw, d.porsche))) * 1.08;
   const y = v => T + (1 - v / kwMax) * PH;
 
   for (let i = 0; i < n;) {
@@ -741,7 +741,8 @@ function drawActualUsageChart(slots) {
   const series = [
     ["total", "Total usage", "#1d1d1f", 2.5],
     ["house", "House load", "#a56bf0", 2],
-    ["ev", "EV charging", "#12b5cb", 2],
+    ["bmw", "BMW", "#1c69d4", 1.5],
+    ["porsche", "Porsche", "#c8102e", 1.5],
   ];
   series.forEach(([k, , colour, w]) => {
     if (!data.some(d => d[k] > 0.005)) return;
@@ -760,7 +761,8 @@ function renderActualUsageDetail() {
     ["Start time", d => d.t],
     ["Total (kWh)", d => d.total.toFixed(3)],
     ["House (kWh)", d => d.house.toFixed(3)],
-    ["EV (kWh)", d => d.ev.toFixed(3)],
+    ["BMW (kWh)", d => d.bmw.toFixed(3)],
+    ["Porsche (kWh)", d => d.porsche.toFixed(3)],
   ];
   const t = document.getElementById("usageDetailTable"); t.replaceChildren();
   const hr = t.insertRow(); rows.forEach(([h]) => hr.append(cell("th", h)));
