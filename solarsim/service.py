@@ -655,3 +655,88 @@ def forecast(store: Store, body: dict) -> dict:
                 "actual_kwh": round(act, 2), "charging": "bmw" if from_bmw_day else "estimated"}
                for d, src, act, from_bmw_day in zip(days, sources, actual_kwh, bmw_days)]
     return {"days": history[-3:], "history": history, "quotes": quotes}
+
+
+def actual_usage(store: Store) -> dict:
+    """The last HISTORY_DAYS days: actual usage without solar, split by EV charging."""
+    refresh_recent(store)
+    today = pd.Timestamp.now(tz=LOCAL_TZ).date()
+    days = [today + timedelta(days=i) for i in range(1 - HISTORY_DAYS, 1)]
+    start = pd.Timestamp(days[0]).tz_localize(LOCAL_TZ)
+    end = pd.Timestamp(days[-1] + timedelta(days=1)).tz_localize(LOCAL_TZ)
+    slots = pd.date_range(start, end, freq="30min", inclusive="left").tz_convert("UTC")
+
+    usage, sources, actual_kwh, ev_usage = _three_day_usage(store, days, slots)
+    
+    # Days BMW has synced use its recorded charging; other days use Octopus's EV readings alone
+    bmw_doc = store.get("settings", BMW_DOC)
+    covered_from = (bmw_doc or {}).get("covered_from")
+    bmw_kwh = {pd.Timestamp(s["start"]): s["kwh"] for d in store.by_date("settings", days[0].isoformat(), (days[-1] + timedelta(days=1)).isoformat())
+               if d.get("kind") == "bmw" for s in d["slots"]} if covered_from else {}
+    bmw_days = [bool(covered_from) and d.isoformat() >= covered_from for d in days]
+    slot_dates = slots.tz_convert(LOCAL_TZ).strftime("%Y-%m-%d")
+    bmw_covered = pd.Series([bool(covered_from) and dt >= covered_from for dt in slot_dates], index=slots)
+    bmw_slot_kwh = pd.Series([bmw_kwh.get(t, 0.0) for t in slots], index=slots)
+    
+    # The larger of the two is the car's load, because Octopus also sees any other EV
+    ev_load = pd.concat([ev_usage, bmw_slot_kwh.where(bmw_covered, 0.0)], axis=1).max(axis=1)
+    
+    # Separate house load from EV load
+    house_load = usage - ev_load
+    house_load = house_load.clip(lower=0)  # Ensure non-negative (EV load can exceed total in rare cases)
+    
+    local = slots.tz_convert(LOCAL_TZ)
+    
+    # Build daily summaries
+    daily_data = []
+    for d in days:
+        d_start = pd.Timestamp(d).tz_localize(LOCAL_TZ)
+        d_end = d_start + timedelta(days=1)
+        d_mask = (local >= d_start) & (local < d_end)
+        
+        total = usage[d_mask].sum()
+        ev = ev_load[d_mask].sum()
+        house = house_load[d_mask].sum()
+        
+        # Find the source (actual, partial, or estimated)
+        src = sources[days.index(d)]
+        
+        daily_data.append({
+            "date": d.isoformat(),
+            "label": {
+                today: "Today",
+                today - timedelta(days=1): "Yesterday",
+                today - timedelta(days=2): "Two days ago",
+            }.get(d, f"{d:%a} {d.day} {d:%b}"),
+            "usage": src,
+            "total_kwh": round(total, 2),
+            "house_kwh": round(house, 2),
+            "ev_kwh": round(ev, 2),
+            "has_bmw": bmw_days[days.index(d)],
+        })
+    
+    # Build 3-day data with half-hourly slots for the last 3 days
+    three_day_data = []
+    last_three_start = pd.Timestamp(days[-3]).tz_localize(LOCAL_TZ) if len(days) >= 3 else pd.Timestamp(days[0]).tz_localize(LOCAL_TZ)
+    mask_last_three = local >= last_three_start
+    
+    for lt, hm_total, hm_house, hm_ev, op in zip(
+        local[mask_last_three],
+        usage[mask_last_three],
+        house_load[mask_last_three],
+        ev_load[mask_last_three],
+        (local[mask_last_three].hour * 60 + local[mask_last_three].minute >= 23 * 60 + 30) | (local[mask_last_three].hour * 60 + local[mask_last_three].minute < 5 * 60 + 30)
+    ):
+        three_day_data.append({
+            "t": lt.strftime("%Y-%m-%d %H:%M"),
+            "offpeak": bool(op),
+            "total": round(float(hm_total), 3),
+            "house": round(float(hm_house), 3),
+            "ev": round(float(hm_ev), 3),
+        })
+    
+    return {
+        "days": daily_data[-3:],
+        "history": daily_data,
+        "slots": three_day_data,
+    }

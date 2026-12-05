@@ -138,6 +138,11 @@ def run_forecast():
     return jsonify(service.forecast(store(), request.get_json(silent=True) or {}))
 
 
+@app.post("/api/actual-usage")
+def show_actual_usage():
+    return jsonify(service.actual_usage(store()))
+
+
 @app.get("/api/quotes")
 def list_quotes():
     return jsonify(service.list_quotes(store()))

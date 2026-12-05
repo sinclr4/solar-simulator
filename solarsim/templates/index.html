@@ -176,6 +176,20 @@
       <p class="muted">Left: where the energy came from. Right: where it went. Each ribbon shows how much of a source went to each use. "Home battery" is what the battery was charged with. "BMW" is your BMW's recorded charging, and "Porsche" is any further EV charging Octopus saw (on days BMW data isn't available it is the usage between 23:30 and 05:30 plus Octopus's EV readings). "Load" is everything else. "Battery" on the left is what the battery gave back (to the house or sold), so the gap between it and battery charging is round-trip loss plus any change in stored energy. "Grid" on the right is export. The £ figures are what that use cost to buy from the grid at its half-hour rate (smart-charging slots are billed at the off-peak rate), so solar and battery energy are free here and the battery's own cost shows under "Home battery". Export shows what it earned. "Actual cost" is the usage priced at your tariff with no solar or battery, so it is modelled from your half-hourly usage rather than taken from a bill; "New cost" is the grid cost above minus the export income.</p>
     </div>
   </section>
+
+  <section class="card" id="usageCard">
+    <h2>Actual usage (last 30 days)</h2>
+    <p class="muted">Your actual electricity usage over the last 30 days, with EV charging separated out. This shows what you actually consumed from the grid without any solar or battery.</p>
+    <p class="row"><button type="button" id="usageBtn">Show actual usage</button><span id="usageStatus" class="muted" aria-live="polite"></span></p>
+    <div id="usageOut" class="hidden">
+      <div style="overflow-x:auto;margin-top:.75rem"><table id="usageTable"></table></div>
+      <h3 style="margin-top:1.25rem">Energy flow</h3>
+      <svg id="usageSankey" viewBox="0 0 760 460" width="100%" role="img" aria-label="Energy flow for actual usage" style="display:block;margin:.5rem auto 0;max-width:760px"></svg>
+      <h3 style="margin-top:1.25rem">Detailed usage</h3>
+      <svg id="usageChart" viewBox="0 0 900 340" width="100%" role="img" aria-label="Three-day actual usage chart" style="margin-top:.75rem"></svg>
+      <div style="overflow-x:auto;margin-top:.75rem"><table id="usageDetailTable"></table></div>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -608,6 +622,168 @@ document.getElementById("forecastBtn").addEventListener("click", async (ev) => {
   } catch (e) { st.textContent = e.message; st.className = "error"; }
   finally { btn.disabled = false; }
 });
+
+let lastActualUsage = null;
+
+document.getElementById("usageBtn").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget, st = document.getElementById("usageStatus");
+  btn.disabled = true; st.textContent = "Fetching actual usage…"; st.className = "muted";
+  try {
+    lastActualUsage = await api("/api/actual-usage", {});
+    renderActualUsageTable();
+    drawActualUsageSankey();
+    drawActualUsageChart(lastActualUsage.slots);
+    renderActualUsageDetail();
+    document.getElementById("usageOut").classList.remove("hidden");
+    st.textContent = "";
+  } catch (e) { st.textContent = e.message; st.className = "error"; }
+  finally { btn.disabled = false; }
+});
+
+function renderActualUsageTable() {
+  const rows = [
+    ["Total usage", d => kwh1(d.total_kwh)],
+    ["  of which: House", d => kwh1(d.house_kwh)],
+    ["  of which: EV charging", d => kwh1(d.ev_kwh)],
+  ];
+  const t = document.getElementById("usageTable"); t.replaceChildren();
+  const hr = t.insertRow(); hr.append(cell("th", "Actual usage"));
+  lastActualUsage.days.forEach(d => hr.append(cell("th", `${d.label} (${d.date.slice(5)})`)));
+  hr.append(cell("th", "3-day total"));
+  for (const [label, fn] of rows) {
+    const tr = t.insertRow(); tr.append(cell("td", label));
+    lastActualUsage.days.forEach(d => tr.append(cell("td", fn(d))));
+    const sum = k => lastActualUsage.days.reduce((a, d) => a + d[k], 0);
+    const totals = { total_kwh: sum("total_kwh"), house_kwh: sum("house_kwh"), ev_kwh: sum("ev_kwh") };
+    tr.append(cell("td", fn(totals)));
+  }
+}
+
+function drawActualUsageChart(slots) {
+  const svg = document.getElementById("usageChart"), NS = "http://www.w3.org/2000/svg";
+  svg.replaceChildren();
+  const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text) e.textContent = text; svg.append(e); return e; };
+  const data = slots, n = data.length;
+  const W = 900, H = 340, L = 45, R = 10, T = 30, B = 30, PW = W - L - R, PH = H - T - B;
+  const x = i => L + (i + 0.5) / n * PW;
+  const kwMax = Math.max(0.5, ...data.map(d => Math.max(d.total, d.house, d.ev))) * 1.08;
+  const y = v => T + (1 - v / kwMax) * PH;
+
+  for (let i = 0; i < n;) {
+    if (!data[i].offpeak) { i++; continue; }
+    let j = i; while (j < n && data[j].offpeak) j++;
+    el("rect", { x: L + i / n * PW, y: T, width: (j - i) / n * PW, height: PH, fill: "#eef2ff" });
+    i = j;
+  }
+  for (let i = 0; i <= 4; i++) {
+    const v = kwMax * i / 4;
+    el("line", { x1: L, x2: L + PW, y1: y(v), y2: y(v), stroke: "#eee" });
+    el("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, v.toFixed(1));
+  }
+  el("text", { x: 4, y: T + 4 }, "kW");
+
+  lastActualUsage.days.forEach((d, k) => {
+    const idx = data.map((p, i) => p.t.startsWith(d.date) ? i : -1).filter(i => i >= 0);
+    if (!idx.length) return;
+    const a = idx[0], b = idx[idx.length - 1] + 1;
+    if (k > 0) el("line", { x1: L + a / n * PW, x2: L + a / n * PW, y1: T, y2: T + PH, stroke: "#999", "stroke-dasharray": "4 3" });
+    el("text", { x: L + (a + b) / 2 / n * PW, y: T - 10, "text-anchor": "middle", "font-weight": "bold" },
+       `${d.label} (${d.usage})`);
+    for (const h of ["00", "06", "12", "18"]) {
+      const i = idx.find(i => data[i].t.endsWith(` ${h}:00`));
+      if (i !== undefined) el("text", { x: x(i), y: H - 8, "text-anchor": "middle" }, `${h}:00`);
+    }
+  });
+
+  const line = (pts, attrs) => el("polyline", { points: pts.join(" "), fill: "none", ...attrs });
+  const series = [
+    ["total", "Total usage", "#1d1d1f", 2.5],
+    ["house", "House load", "#a56bf0", 2],
+    ["ev", "EV charging", "#12b5cb", 2],
+  ];
+  series.forEach(([k, , colour, w]) => {
+    if (!data.some(d => d[k] > 0.005)) return;
+    line(data.map((d, i) => `${x(i)},${y(d[k])}`), { stroke: colour, "stroke-width": w });
+  });
+
+  series.forEach(([k, label, colour], i) => {
+    const ly = T + 6 + i * 20;
+    el("line", { x1: W - 70 + 45, x2: W - 70 + 65, y1: ly, y2: ly, stroke: colour, "stroke-width": 3 });
+    el("text", { x: W - 70 + 72, y: ly + 4 }, label);
+  });
+}
+
+function renderActualUsageDetail() {
+  const rows = [
+    ["Start time", d => d.t],
+    ["Total (kWh)", d => d.total.toFixed(3)],
+    ["House (kWh)", d => d.house.toFixed(3)],
+    ["EV (kWh)", d => d.ev.toFixed(3)],
+  ];
+  const t = document.getElementById("usageDetailTable"); t.replaceChildren();
+  const hr = t.insertRow(); rows.forEach(([h]) => hr.append(cell("th", h)));
+  lastActualUsage.slots.forEach(s => {
+    const tr = t.insertRow();
+    rows.forEach(([, fn]) => tr.append(cell("td", fn(s))));
+  });
+}
+
+function drawActualUsageSankey() {
+  const svg = document.getElementById("usageSankey"), NS = "http://www.w3.org/2000/svg";
+  svg.replaceChildren();
+  const el = (tag, attrs, text, parent = svg) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text) e.textContent = text; parent.append(e); return e; };
+  
+  // Calculate totals across all 30 days
+  const total_kwh = lastActualUsage.history.reduce((a, d) => a + d.total_kwh, 0);
+  const house_kwh = lastActualUsage.history.reduce((a, d) => a + d.house_kwh, 0);
+  const ev_kwh = lastActualUsage.history.reduce((a, d) => a + d.ev_kwh, 0);
+  
+  if (total_kwh < 0.005) return;
+  
+  const left = [{ id: "grid", name: "Grid", icon: "⚡", colour: "#5b8cff" }];
+  const right = [
+    { id: "house", name: "House", icon: "🏠", colour: "#a56bf0" },
+    { id: "ev", name: "EV charging", icon: "🚗", colour: "#12b5cb" }
+  ];
+  
+  const W = 760, H = 460, T = 6, BW = 150, GAP = 8, PH = H - 2 * T;
+  const scale = Math.min((PH - GAP * 1) / 2, (PH - GAP * 1) / 2);
+  
+  const place = (side, x) => { let y = T; side.forEach(n => { n.x = x; n.y = n.cur = y; n.h = n.size * scale; y += n.h + GAP; }); };
+  left[0].size = total_kwh;
+  right[0].size = house_kwh;
+  right[1].size = ev_kwh;
+  
+  place(left, 0); place(right, W - BW);
+  const byId = side => Object.fromEntries(side.map(n => [n.id, n]));
+  const li = byId(left), ri = byId(right);
+  
+  const links = [
+    { s: "grid", t: "house", val: house_kwh },
+    { s: "grid", t: "ev", val: ev_kwh }
+  ];
+  links.forEach(l => { l.h = l.val * scale; });
+  [...links].sort((a, b) => right.indexOf(ri[a.t]) - right.indexOf(ri[b.t])).forEach(l => { l.y1 = li[l.s].cur; li[l.s].cur += l.h; });
+  [...links].sort((a, b) => left.indexOf(li[a.s]) - left.indexOf(li[b.s])).forEach(l => { l.y2 = ri[l.t].cur; ri[l.t].cur += l.h; });
+  
+  const defs = el("defs", {});
+  links.forEach((l, i) => {
+    const g = el("linearGradient", { id: `ausg${i}` }, "", defs);
+    el("stop", { offset: "0", "stop-color": li[l.s].colour }, "", g);
+    el("stop", { offset: "1", "stop-color": ri[l.t].colour }, "", g);
+    const x1 = BW, x2 = W - BW, xm = (x1 + x2) / 2;
+    const path = el("path", {
+      d: `M${x1},${l.y1} C${xm},${l.y1} ${xm},${l.y2} ${x2},${l.y2} L${x2},${l.y2 + l.h} C${xm},${l.y2 + l.h} ${xm},${l.y1 + l.h} ${x1},${l.y1 + l.h} Z`,
+      fill: `url(#ausg${i})`, "fill-opacity": 0.6 });
+    el("title", {}, `${li[l.s].name} → ${ri[l.t].name}: ${l.val.toFixed(2)} kWh`, path);
+  });
+  
+  const txt = (x, y, s, size, weight = 400) => el("text", { x, y, style: `font-size:${size}px;font-weight:${weight};fill:#1d2433` }, s);
+  left.forEach(n => { txt(BW / 2, n.y + n.h / 2 + 5, n.icon + " " + n.name, 13, 600); });
+  right.forEach(n => { txt(W - BW / 2, n.y + n.h / 2 + 5, n.icon + " " + n.name, 13, 600); });
+  
+  txt(BW / 2, 440, `30-day total: ${kwh1(total_kwh)}`, 11);
+}
 
 function pickBestForecast() {
   const q = lastForecast.quotes[document.getElementById("fcQuote").value];
