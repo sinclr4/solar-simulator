@@ -183,8 +183,9 @@
     <p class="row"><button type="button" id="usageBtn">Show actual usage</button><span id="usageStatus" class="muted" aria-live="polite"></span></p>
     <div id="usageOut" class="hidden">
       <div style="overflow-x:auto;margin-top:.75rem"><table id="usageTable"></table></div>
-      <h3 style="margin-top:1.25rem">Energy flow</h3>
-      <svg id="usageSankey" viewBox="0 0 760 460" width="100%" role="img" aria-label="Energy flow for actual usage" style="display:block;margin:.5rem auto 0;max-width:760px"></svg>
+      <h3 style="margin-top:1.25rem">Energy flow <span id="usageTotal" class="muted" style="font-weight:normal"></span></h3>
+      <div class="row"><div><label for="usageDay">Day or period</label><select id="usageDay"></select></div></div>
+      <svg id="usageSankey" viewBox="0 0 760 460" width="100%" role="img" aria-label="Energy flow for actual usage" style="display:block;margin:.75rem auto 0;max-width:760px"></svg>
       <h3 style="margin-top:1.25rem">Detailed usage</h3>
       <svg id="usageChart" viewBox="0 0 900 340" width="100%" role="img" aria-label="Three-day actual usage chart" style="margin-top:.75rem"></svg>
       <div style="overflow-x:auto;margin-top:.75rem"><table id="usageDetailTable"></table></div>
@@ -623,7 +624,7 @@ document.getElementById("forecastBtn").addEventListener("click", async (ev) => {
   finally { btn.disabled = false; }
 });
 
-let lastActualUsage = null;
+let lastActualUsage = null, usageSelectorOptions = [];
 
 document.getElementById("usageBtn").addEventListener("click", async (ev) => {
   const btn = ev.currentTarget, st = document.getElementById("usageStatus");
@@ -631,6 +632,7 @@ document.getElementById("usageBtn").addEventListener("click", async (ev) => {
   try {
     lastActualUsage = await api("/api/actual-usage", {});
     renderActualUsageTable();
+    populateUsageSelector();
     drawActualUsageSankey();
     drawActualUsageChart(lastActualUsage.slots);
     renderActualUsageDetail();
@@ -638,6 +640,10 @@ document.getElementById("usageBtn").addEventListener("click", async (ev) => {
     st.textContent = "";
   } catch (e) { st.textContent = e.message; st.className = "error"; }
   finally { btn.disabled = false; }
+});
+
+document.getElementById("usageDay").addEventListener("change", () => {
+  drawActualUsageSankey();
 });
 
 function renderActualUsageTable() {
@@ -657,6 +663,41 @@ function renderActualUsageTable() {
     const totals = { total_kwh: sum("total_kwh"), house_kwh: sum("house_kwh"), ev_kwh: sum("ev_kwh") };
     tr.append(cell("td", fn(totals)));
   }
+}
+
+function populateUsageSelector() {
+  if (!lastActualUsage) return;
+  const sel = document.getElementById("usageDay");
+  sel.replaceChildren();
+  usageSelectorOptions = [];
+  
+  // Add individual days
+  lastActualUsage.history.forEach(d => {
+    usageSelectorOptions.push({ type: "day", label: `${d.label} (${d.date.slice(5)})`, value: d.date });
+  });
+  
+  // Add period summaries
+  usageSelectorOptions.push({ type: "period", label: "Last 7 days", value: "7d" });
+  usageSelectorOptions.push({ type: "period", label: "Last 30 days", value: "30d" });
+  
+  // Populate select with day options first, then periods
+  const dayOpts = usageSelectorOptions.filter(o => o.type === "day");
+  const periodOpts = usageSelectorOptions.filter(o => o.type === "period");
+  
+  dayOpts.forEach((o, i) => {
+    const opt = document.createElement("option");
+    opt.value = o.value;
+    opt.textContent = o.label;
+    if (i === dayOpts.length - 1) opt.selected = true;  // Default to most recent day
+    sel.append(opt);
+  });
+  
+  periodOpts.forEach(o => {
+    const opt = document.createElement("option");
+    opt.value = o.value;
+    opt.textContent = o.label;
+    sel.append(opt);
+  });
 }
 
 function drawActualUsageChart(slots) {
@@ -729,16 +770,42 @@ function renderActualUsageDetail() {
 }
 
 function drawActualUsageSankey() {
+  if (!lastActualUsage) return;
+  
+  const sel = document.getElementById("usageDay");
+  const selectedVal = sel.value;
+  
+  // Determine which data to show
+  let house_kwh = 0, ev_kwh = 0, total_kwh = 0, label = "";
+  
+  if (selectedVal === "7d" || selectedVal === "30d") {
+    // Period aggregate
+    const daysToUse = selectedVal === "7d" 
+      ? lastActualUsage.history.slice(-7) 
+      : lastActualUsage.history;
+    
+    total_kwh = daysToUse.reduce((a, d) => a + d.total_kwh, 0);
+    house_kwh = daysToUse.reduce((a, d) => a + d.house_kwh, 0);
+    ev_kwh = daysToUse.reduce((a, d) => a + d.ev_kwh, 0);
+    label = selectedVal === "7d" ? "Last 7 days" : "Last 30 days";
+  } else {
+    // Single day
+    const dayData = lastActualUsage.history.find(d => d.date === selectedVal);
+    if (!dayData) return;
+    total_kwh = dayData.total_kwh;
+    house_kwh = dayData.house_kwh;
+    ev_kwh = dayData.ev_kwh;
+    label = `${dayData.label} (${dayData.date.slice(5)})`;
+  }
+  
+  // Update total display
+  document.getElementById("usageTotal").textContent = `(${label})`;
+  
+  if (total_kwh < 0.005) return;
+  
   const svg = document.getElementById("usageSankey"), NS = "http://www.w3.org/2000/svg";
   svg.replaceChildren();
   const el = (tag, attrs, text, parent = svg) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text) e.textContent = text; parent.append(e); return e; };
-  
-  // Calculate totals across all 30 days
-  const total_kwh = lastActualUsage.history.reduce((a, d) => a + d.total_kwh, 0);
-  const house_kwh = lastActualUsage.history.reduce((a, d) => a + d.house_kwh, 0);
-  const ev_kwh = lastActualUsage.history.reduce((a, d) => a + d.ev_kwh, 0);
-  
-  if (total_kwh < 0.005) return;
   
   const left = [{ id: "grid", name: "Grid", icon: "⚡", colour: "#5b8cff" }];
   const right = [
@@ -746,10 +813,10 @@ function drawActualUsageSankey() {
     { id: "ev", name: "EV charging", icon: "🚗", colour: "#12b5cb" }
   ];
   
-  const W = 760, H = 460, T = 6, BW = 150, GAP = 8, PH = H - 2 * T;
+  const W = 760, H = 460, T = 20, BW = 140, GAP = 12, PH = H - T - 60;
   const scale = Math.min((PH - GAP * 1) / 2, (PH - GAP * 1) / 2);
   
-  const place = (side, x) => { let y = T; side.forEach(n => { n.x = x; n.y = n.cur = y; n.h = n.size * scale; y += n.h + GAP; }); };
+  const place = (side, x) => { let y = T; side.forEach(n => { n.x = x; n.y = n.cur = y; n.h = Math.max(n.size * scale, 15); y += n.h + GAP; }); };
   left[0].size = total_kwh;
   right[0].size = house_kwh;
   right[1].size = ev_kwh;
@@ -774,15 +841,30 @@ function drawActualUsageSankey() {
     const x1 = BW, x2 = W - BW, xm = (x1 + x2) / 2;
     const path = el("path", {
       d: `M${x1},${l.y1} C${xm},${l.y1} ${xm},${l.y2} ${x2},${l.y2} L${x2},${l.y2 + l.h} C${xm},${l.y2 + l.h} ${xm},${l.y1 + l.h} ${x1},${l.y1 + l.h} Z`,
-      fill: `url(#ausg${i})`, "fill-opacity": 0.6 });
+      fill: `url(#ausg${i})`, "fill-opacity": 0.65 });
     el("title", {}, `${li[l.s].name} → ${ri[l.t].name}: ${l.val.toFixed(2)} kWh`, path);
   });
   
-  const txt = (x, y, s, size, weight = 400) => el("text", { x, y, style: `font-size:${size}px;font-weight:${weight};fill:#1d2433` }, s);
-  left.forEach(n => { txt(BW / 2, n.y + n.h / 2 + 5, n.icon + " " + n.name, 13, 600); });
-  right.forEach(n => { txt(W - BW / 2, n.y + n.h / 2 + 5, n.icon + " " + n.name, 13, 600); });
+  // Draw boxes for source and destinations
+  const boxWidth = 60, boxHeight = 20, cornerRadius = 3;
+  left.forEach(n => {
+    el("rect", { x: BW / 2 - boxWidth / 2, y: n.y + n.h / 2 - boxHeight / 2, width: boxWidth, height: boxHeight, rx: cornerRadius, fill: n.colour, "fill-opacity": 0.1, stroke: n.colour, "stroke-width": 1.5 });
+  });
+  right.forEach(n => {
+    el("rect", { x: W - BW / 2 - boxWidth / 2, y: n.y + n.h / 2 - boxHeight / 2, width: boxWidth, height: boxHeight, rx: cornerRadius, fill: n.colour, "fill-opacity": 0.1, stroke: n.colour, "stroke-width": 1.5 });
+  });
   
-  txt(BW / 2, 440, `30-day total: ${kwh1(total_kwh)}`, 11);
+  const txt = (x, y, s, size, weight = 400, anchor = "middle") => el("text", { x, y, "text-anchor": anchor, style: `font-size:${size}px;font-weight:${weight};fill:#1d2433` }, s);
+  left.forEach(n => { txt(BW / 2, n.y + n.h / 2 + 4, n.icon + " " + n.name, 12, 600); });
+  right.forEach(n => { txt(W - BW / 2, n.y + n.h / 2 + 4, n.icon + " " + n.name, 12, 600); });
+  
+  // Add amount labels on the right side of each flow
+  links.forEach(l => {
+    const y = l.y2 + l.h / 2;
+    txt(W - BW + 20, y, `${l.val.toFixed(1)} kWh`, 11, 500, "start");
+  });
+  
+  txt(W / 2, H - 15, `Total: ${kwh1(total_kwh)}`, 12, 600);
 }
 
 function pickBestForecast() {
